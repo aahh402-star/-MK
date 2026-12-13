@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_page">#F1F5F9</color>
+    <color name="bg_card">#FFFFFF</color>
+    <color name="bg_surface_subtle">#E2E8F0</color>
+    <color name="bg_chip">#EEF2F7</color>
+    <color name="bg_chip_selected">#2563EB</color>
+    <color name="bg_row_active">#DBEAFE</color>
+    <color name="text_primary">#0F172A</color>
+    <color name="text_secondary">#475569</color>
+    <color name="accent_primary">#2563EB</color>
+    <color name="accent_secondary">#7C3AED</color>
+    <color name="accent_teal">#0D9488</color>
+    <color name="accent_success">#16A34A</color>
+    <color name="accent_amber">#D97706</color>
+    <color name="accent_danger">#DC2626</color>
+    <color name="accent_slate">#475569</color>
+    <color name="divider_color">#CBD5E1</color>
+    <color name="mini_player_bg">#0F172A</color>
+    <color name="mini_player_text">#FFFFFF</color>
+</resources>
