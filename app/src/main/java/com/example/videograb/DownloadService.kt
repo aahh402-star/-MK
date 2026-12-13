@@ -21,21 +21,29 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
+
+data class JobSummary(val id: Long, val title: String, val playlist: Boolean)
 
 object Hub {
     @Volatile var active = false
     @Volatile var progress = 0
     @Volatile var indeterminate = false
     @Volatile var text = ""
+    @Volatile var speedEta = ""
+    @Volatile var currentJobId = -1L
     @Volatile var waiting = 0
+    @Volatile var queueItems: List<JobSummary> = emptyList()
     @Volatile var listener: (() -> Unit)? = null
-    fun post() { listener?.invoke() }
+
+    fun post() {
+        listener?.invoke()
+    }
 }
 
 object Engine {
     private var ok = false
-    private var checked = false
 
     @Synchronized
     fun ensure(app: Application) {
@@ -45,20 +53,30 @@ object Engine {
         ok = true
     }
 
-    // يجهز المحرك ويحدثه بالخلفية (مرة كل 12 ساعة) حتى ما يفشل التنزيل أول مرة
     @Synchronized
     fun ensureUpdated(app: Application) {
         ensure(app)
-        if (checked) return
-        checked = true
         val sp = app.getSharedPreferences("engine", Context.MODE_PRIVATE)
         val last = sp.getLong("upd", 0L)
-        if (System.currentTimeMillis() - last > 12L * 3600 * 1000) {
+        if (System.currentTimeMillis() - last > 12L * 3600L * 1000L) {
             try {
                 YoutubeDL.getInstance().updateYoutubeDL(app)
                 sp.edit().putLong("upd", System.currentTimeMillis()).apply()
-            } catch (e: Exception) { }
+            } catch (_: Exception) {
+            }
         }
+    }
+
+    fun findFfmpegBinary(context: Context): File? {
+        val nativeCandidate = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+        if (nativeCandidate.exists() && nativeCandidate.canExecute()) return nativeCandidate
+        val pkgDir = File(context.filesDir, "youtubedl-android/packages/ffmpeg")
+        if (pkgDir.exists()) {
+            pkgDir.walkTopDown().firstOrNull { f ->
+                f.isFile && (f.name == "ffmpeg" || f.name == "libffmpeg.so") && f.canExecute()
+            }?.let { return it }
+        }
+        return null
     }
 }
 
@@ -66,7 +84,7 @@ object Store {
     private fun sp(c: Context) = c.getSharedPreferences("hist", Context.MODE_PRIVATE)
 
     @Synchronized
-    fun add(c: Context, name: String, uri: String, mime: String) {
+    fun add(c: Context, name: String, uri: String, mime: String, sizeBytes: Long, isAudio: Boolean) {
         val old = JSONArray(sp(c).getString("list", "[]") ?: "[]")
         val out = JSONArray()
         out.put(
@@ -75,19 +93,36 @@ object Store {
                 .put("u", uri)
                 .put("m", mime)
                 .put("t", System.currentTimeMillis())
+                .put("s", sizeBytes)
+                .put("a", isAudio)
         )
-        for (i in 0 until minOf(old.length(), 99)) out.put(old.get(i))
+        for (i in 0 until minOf(old.length(), 149)) {
+            val prev = old.getJSONObject(i)
+            if (prev.optString("u") != uri) out.put(prev)
+        }
         sp(c).edit().putString("list", out.toString()).apply()
     }
 
     @Synchronized
     fun all(c: Context): List<JSONObject> {
         val a = JSONArray(sp(c).getString("list", "[]") ?: "[]")
-        val r = ArrayList<JSONObject>()
+        val r = ArrayList<JSONObject>(a.length())
         for (i in 0 until a.length()) r.add(a.getJSONObject(i))
         return r
     }
 
+    @Synchronized
+    fun remove(c: Context, uri: String) {
+        val a = JSONArray(sp(c).getString("list", "[]") ?: "[]")
+        val out = JSONArray()
+        for (i in 0 until a.length()) {
+            val o = a.getJSONObject(i)
+            if (o.optString("u") != uri) out.put(o)
+        }
+        sp(c).edit().putString("list", out.toString()).apply()
+    }
+
+    @Synchronized
     fun clear(c: Context) {
         sp(c).edit().remove("list").apply()
     }
@@ -95,22 +130,34 @@ object Store {
 
 class DownloadService : Service() {
 
-    class Job(val url: String, val q: Int, val playlist: Boolean, val title: String)
+    class Job(
+        val id: Long,
+        val url: String,
+        val q: Int,
+        val playlist: Boolean,
+        val title: String
+    )
 
     companion object {
         const val CH = "dl"
         const val CH_DONE = "done"
         const val ID = 1
         const val PID = "dl"
+        private val JOB_SEQ = AtomicLong(1L)
         private val ITEM = Regex("(?:item|video) (\\d+) of (\\d+)")
+        private val SPEED = Regex("at\\s+([^\\s]+/s)")
+        private val ETA = Regex("ETA\\s+([0-9:]+)")
+        private const val COPY_BUFFER_SIZE = 256 * 1024
     }
 
     private val queue = LinkedBlockingQueue<Job>()
     private val lock = Any()
     private var worker: Thread? = null
-    @Volatile private var cancelled = false
+    @Volatile private var activeJobId = -1L
+    @Volatile private var cancelledJobId = -1L
     @Volatile private var lastId = 0
     @Volatile private var lastPct = -1
+    @Volatile private var lastUpdateMs = 0L
     private var doneId = 100
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -118,11 +165,31 @@ class DownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastId = startId
 
-        if (intent?.getStringExtra("cmd") == "cancel") {
-            cancelled = true
-            try { YoutubeDL.getInstance().destroyProcessById(PID) } catch (e: Exception) { }
-            if (worker == null) stopSelf(startId)
-            return START_NOT_STICKY
+        when (intent?.getStringExtra("cmd")) {
+            "cancel" -> {
+                cancelledJobId = activeJobId
+                try {
+                    YoutubeDL.getInstance().destroyProcessById(PID)
+                } catch (_: Exception) {
+                }
+                if (worker == null) stopSelf(startId)
+                return START_NOT_STICKY
+            }
+            "remove" -> {
+                val targetId = intent.getLongExtra("jobId", -1L)
+                synchronized(lock) {
+                    queue.removeAll { it.id == targetId }
+                    publishQueue()
+                }
+                return START_NOT_STICKY
+            }
+            "clear_queue" -> {
+                synchronized(lock) {
+                    queue.clear()
+                    publishQueue()
+                }
+                return START_NOT_STICKY
+            }
         }
 
         val nm = getSystemService(NotificationManager::class.java)
@@ -134,27 +201,34 @@ class DownloadService : Service() {
         )
         startForeground(
             ID,
-            notif("جاري التجهيز...", 0, true),
+            notif("جاري التجهيز...", "", 0, true),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         )
 
-        if (intent != null) {
-            val url = intent.getStringExtra("url")
-            if (url != null) {
-                queue.add(
-                    Job(
-                        url,
-                        intent.getIntExtra("q", 0),
-                        intent.getBooleanExtra("pl", false),
-                        intent.getStringExtra("title") ?: ""
-                    )
-                )
-                Hub.waiting = queue.size
-                Hub.post()
+        val url = intent?.getStringExtra("url")
+        if (!url.isNullOrBlank()) {
+            val rawTitle = intent.getStringExtra("title") ?: ""
+            val job = Job(
+                id = JOB_SEQ.getAndIncrement(),
+                url = url,
+                q = intent.getIntExtra("q", 0),
+                playlist = intent.getBooleanExtra("pl", false),
+                title = rawTitle.ifBlank { if (intent.getBooleanExtra("pl", false)) "قائمة تشغيل" else "فيديو" }
+            )
+            synchronized(lock) {
+                queue.add(job)
+                publishQueue()
             }
         }
         startWorker()
         return START_NOT_STICKY
+    }
+
+    private fun publishQueue() {
+        val snapshot = queue.map { JobSummary(it.id, it.title, it.playlist) }
+        Hub.waiting = snapshot.size
+        Hub.queueItems = snapshot
+        Hub.post()
     }
 
     private fun startWorker() {
@@ -162,16 +236,17 @@ class DownloadService : Service() {
             if (worker != null) return
             worker = thread {
                 while (true) {
-                    var job: Job? = null
+                    val job: Job?
                     synchronized(lock) {
                         job = queue.poll()
                         if (job == null) worker = null
+                        publishQueue()
                     }
                     val j = job ?: break
-                    Hub.waiting = queue.size
-                    Hub.post()
                     process(j)
                 }
+                activeJobId = -1L
+                Hub.currentJobId = -1L
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf(lastId)
             }
@@ -182,41 +257,44 @@ class DownloadService : Service() {
         dir.listFiles()?.any { !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") } == true
 
     private fun process(job: Job) {
-        cancelled = false
+        activeJobId = job.id
+        Hub.currentJobId = job.id
         lastPct = -1
-        val name = if (job.title.isNotEmpty()) job.title else "فيديو"
-        setState(true, 0, true, "جاري التجهيز: $name")
+        lastUpdateMs = 0L
+        val name = job.title
+        setState(true, 0, true, "جاري التجهيز: $name", "")
 
-        val dir = File(cacheDir, "dl")
+        val dir = File(cacheDir, "dl_${job.id}")
         dir.deleteRecursively()
         dir.mkdirs()
 
         try {
             Engine.ensureUpdated(application)
             try {
-                doDownload(job, dir, name)
+                doDownload(job, dir, name, embedMetadata = true)
             } catch (e: Exception) {
-                if (cancelled) throw e
+                if (cancelledJobId == job.id) throw e
                 if (!(job.playlist && hasFiles(dir))) {
-                    // إعادة محاولة صامتة بالخلفية بدون إظهار أي رسالة فشل
                     lastPct = -1
-                    setState(true, 0, true, "جاري التجهيز: $name")
+                    setState(true, 0, true, "إعادة المحاولة: $name", "")
                     dir.deleteRecursively()
                     dir.mkdirs()
                     try {
-                        doDownload(job, dir, name)
-                    } catch (e3: Exception) {
-                        if (cancelled || !(job.playlist && hasFiles(dir))) throw e3
+                        doDownload(job, dir, name, embedMetadata = false)
+                    } catch (e2: Exception) {
+                        if (cancelledJobId == job.id || !(job.playlist && hasFiles(dir))) throw e2
                     }
                 }
             }
 
-            setState(true, 100, true, "جاري الحفظ...")
+            setState(true, 100, true, "جاري الحفظ...", "")
             var count = 0
             var lastName = ""
-            dir.listFiles()?.sortedBy { it.name }?.forEach { f ->
-                if (f.name.endsWith(".part") || f.name.endsWith(".ytdl")) return@forEach
-                if (save(f)) {
+            val files = dir.listFiles()?.sortedBy { it.name } ?: emptyList()
+            for (f in files) {
+                if (f.name.endsWith(".part") || f.name.endsWith(".ytdl")) continue
+                val saved = saveAndDeleteTemp(f)
+                if (saved) {
                     count++
                     lastName = f.nameWithoutExtension
                 }
@@ -228,10 +306,10 @@ class DownloadService : Service() {
                 finish("ما انحفظ شي ❌", "ما انحفظ شي ❌ جرب جودة ثانية")
             }
         } catch (e: Exception) {
-            if (cancelled) {
-                finish("تم الإلغاء", "تم الإلغاء")
+            if (cancelledJobId == job.id) {
+                finish("تم إلغاء: $name", "تم إلغاء: $name")
             } else {
-                val msg = (e.message ?: "").take(500)
+                val msg = (e.message ?: "").take(400)
                 finish("فشل التنزيل ❌", "فشل التنزيل ❌\n$msg")
             }
         } finally {
@@ -239,7 +317,7 @@ class DownloadService : Service() {
         }
     }
 
-    private fun doDownload(job: Job, dir: File, name: String) {
+    private fun doDownload(job: Job, dir: File, name: String, embedMetadata: Boolean) {
         val req = YoutubeDLRequest(job.url)
         val tpl = if (job.playlist) "%(playlist_index)s - %(title).70s.%(ext)s"
         else "%(title).80s.%(ext)s"
@@ -250,6 +328,7 @@ class DownloadService : Service() {
                 req.addOption("-f", "ba/b")
                 req.addOption("-x")
                 req.addOption("--audio-format", "mp3")
+                req.addOption("--audio-quality", "0")
             }
             -2 -> {
                 req.addOption("-f", "ba/b")
@@ -264,9 +343,11 @@ class DownloadService : Service() {
                 req.addOption("--merge-output-format", "mp4")
             }
         }
+        if (embedMetadata) {
+            req.addOption("--embed-metadata")
+        }
         req.addOption("--no-mtime")
-        // خيارات السرعة
-        req.addOption("-N", "16")
+        req.addOption("-N", "8")
         req.addOption("--http-chunk-size", "10M")
         req.addOption("--retries", "3")
         req.addOption("--fragment-retries", "3")
@@ -281,46 +362,89 @@ class DownloadService : Service() {
         YoutubeDL.getInstance().execute(req, PID) { progress, _, line ->
             val m = ITEM.find(line)
             if (m != null) item = "عنصر ${m.groupValues[1]} من ${m.groupValues[2]} • "
+            val sp = SPEED.find(line)?.groupValues?.get(1)
+            val eta = ETA.find(line)?.groupValues?.get(1)
+            val meta = buildString {
+                if (!sp.isNullOrEmpty()) append("السرعة: $sp")
+                if (!eta.isNullOrEmpty()) {
+                    if (isNotEmpty()) append("  •  ")
+                    append("المتبقي: $eta")
+                }
+            }
             val p = progress.toInt().coerceIn(0, 100)
-            if (p != lastPct) {
+            val now = System.currentTimeMillis()
+            if (p != lastPct || now - lastUpdateMs >= 700L) {
                 lastPct = p
-                setState(true, p, false, "$item$name\n$p%")
+                lastUpdateMs = now
+                setState(true, p, false, "$item$name ($p%)", meta)
             }
         }
     }
 
-    private fun save(f: File): Boolean {
+    private fun saveAndDeleteTemp(f: File): Boolean {
         val ext = f.extension.lowercase()
         var mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "video/mp4"
         if (ext == "mp3") mime = "audio/mpeg"
         if (ext == "m4a") mime = "audio/mp4"
+        if (ext == "wav") mime = "audio/wav"
+        val isAudio = mime.startsWith("audio/")
+        val sizeBytes = f.length()
+
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, f.name)
             put(MediaStore.Downloads.MIME_TYPE, mime)
             put(MediaStore.Downloads.RELATIVE_PATH, "Download/VideoGrab")
+            put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: return false
-        contentResolver.openOutputStream(uri)?.use { out ->
-            f.inputStream().use { it.copyTo(out) }
-        } ?: return false
-        Store.add(this, f.nameWithoutExtension, uri.toString(), mime)
-        return true
+        return try {
+            val out = contentResolver.openOutputStream(uri) ?: run {
+                contentResolver.delete(uri, null, null)
+                return false
+            }
+            out.use { stream ->
+                f.inputStream().use { input ->
+                    val buf = ByteArray(COPY_BUFFER_SIZE)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        stream.write(buf, 0, read)
+                    }
+                    stream.flush()
+                }
+            }
+            val ready = ContentValues().apply {
+                put(MediaStore.Downloads.IS_PENDING, 0)
+            }
+            contentResolver.update(uri, ready, null, null)
+            Store.add(this, f.nameWithoutExtension, uri.toString(), mime, sizeBytes, isAudio)
+            f.delete()
+            true
+        } catch (_: Exception) {
+            try {
+                contentResolver.delete(uri, null, null)
+            } catch (_: Exception) {
+            }
+            false
+        }
     }
 
-    private fun setState(active: Boolean, p: Int, indet: Boolean, text: String) {
+    private fun setState(active: Boolean, p: Int, indet: Boolean, text: String, speedEta: String) {
         Hub.active = active
         Hub.progress = p
         Hub.indeterminate = indet
         Hub.text = text
+        Hub.speedEta = speedEta
         Hub.post()
-        getSystemService(NotificationManager::class.java).notify(ID, notif(text, p, indet))
+        getSystemService(NotificationManager::class.java).notify(ID, notif(text, speedEta, p, indet))
     }
 
     private fun finish(shortMsg: String, fullMsg: String) {
         Hub.active = false
         Hub.progress = 0
         Hub.indeterminate = false
+        Hub.speedEta = ""
         Hub.text = fullMsg
         Hub.post()
         val open = PendingIntent.getActivity(
@@ -337,7 +461,7 @@ class DownloadService : Service() {
         getSystemService(NotificationManager::class.java).notify(doneId++, n)
     }
 
-    private fun notif(text: String, p: Int, indet: Boolean): Notification {
+    private fun notif(text: String, speedEta: String, p: Int, indet: Boolean): Notification {
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
         val cancelIntent = Intent(this, DownloadService::class.java).putExtra("cmd", "cancel")
@@ -347,10 +471,11 @@ class DownloadService : Service() {
             "إلغاء",
             cancel
         ).build()
+        val body = if (speedEta.isNotEmpty()) "$text • $speedEta" else text.replace("\n", " • ")
         return Notification.Builder(this, CH)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("العرداوي")
-            .setContentText(text.replace("\n", " • "))
+            .setContentText(body)
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
