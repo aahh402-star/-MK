@@ -51,5 +51,10 @@
         <activity
             android:name=".MusicPlayerActivity"
             android:exported="false" />
+
+        <activity
+            android:name=".VideoPlayerActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
+            android:exported="false" />
     </application>
 </manifest>
