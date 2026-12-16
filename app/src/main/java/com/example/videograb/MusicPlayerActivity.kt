@@ -8,6 +8,7 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
@@ -19,6 +20,8 @@ import android.provider.MediaStore
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.util.LruCache
+import android.util.Size
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -74,13 +77,10 @@ class MusicPlayerActivity : AppCompatActivity() {
     private lateinit var btnPlayPause: Button
     private lateinit var btnSeekBack: Button
     private lateinit var btnSeekForward: Button
-    private lateinit var btnShuffle: Button
-    private lateinit var btnRepeat: Button
+    private lateinit var btnPlayMode: Button
     private lateinit var btnSpeed: Button
     private lateinit var btnBoost: Button
-    private lateinit var btnAbLoop: Button
     private lateinit var btnSleepTimer: Button
-    private lateinit var btnStepSize: Button
     private lateinit var tabMusic: Button
     private lateinit var tabVideos: Button
     private lateinit var tabPlaylists: Button
@@ -101,19 +101,17 @@ class MusicPlayerActivity : AppCompatActivity() {
     private var playlistMap = LinkedHashMap<String, MutableList<String>>()
     private val customNames = HashMap<String, String>()
 
-    private var seekStepSec = 10
     private var speedVal = 1.0f
     private var pitchVal = 1.0f
     private var boostMb = 0
     private var enhancer: LoudnessEnhancer? = null
 
-    private var loopAMs: Long? = null
-    private var loopBMs: Long? = null
     private var sleepDeadlineMs = 0L
-
     private var pendingAction: (() -> Unit)? = null
 
     private val io = Executors.newSingleThreadExecutor()
+    private val thumbExecutor = Executors.newFixedThreadPool(3)
+    private val thumbCache = LruCache<String, Bitmap>(60)
     private val handler = Handler(Looper.getMainLooper())
     private var dragging = false
 
@@ -156,21 +154,17 @@ class MusicPlayerActivity : AppCompatActivity() {
         btnPlayPause = findViewById(R.id.btnPlayPause)
         btnSeekBack = findViewById(R.id.btnSeekBack)
         btnSeekForward = findViewById(R.id.btnSeekForward)
-        btnShuffle = findViewById(R.id.btnShuffle)
-        btnRepeat = findViewById(R.id.btnRepeat)
+        btnPlayMode = findViewById(R.id.btnPlayMode)
         btnSpeed = findViewById(R.id.btnSpeed)
         btnBoost = findViewById(R.id.btnBoost)
-        btnAbLoop = findViewById(R.id.btnAbLoop)
         btnSleepTimer = findViewById(R.id.btnSleepTimer)
-        btnStepSize = findViewById(R.id.btnStepSize)
         tabMusic = findViewById(R.id.tabMusic)
         tabVideos = findViewById(R.id.tabVideos)
         tabPlaylists = findViewById(R.id.tabPlaylists)
         searchInput = findViewById(R.id.searchInput)
         listView = findViewById(R.id.songListView)
 
-        seekStepSec = prefs.getInt("seek_step", 10)
-        updateStepLabels()
+        sortMode = prefs.getInt("sort_mode", 0).coerceIn(0, 3)
         loadCachedPrefs()
 
         if (!hasPermission()) {
@@ -204,13 +198,13 @@ class MusicPlayerActivity : AppCompatActivity() {
         }
         btnSeekBack.setOnClickListener {
             controller?.let { c ->
-                c.seekTo((c.currentPosition - seekStepSec * 1000L).coerceAtLeast(0L))
+                c.seekTo((c.currentPosition - 10_000L).coerceAtLeast(0L))
             }
         }
         btnPlayPause.setOnClickListener {
             controller?.let { c ->
                 if (c.mediaItemCount == 0 && allMusic.isNotEmpty()) {
-                    shownMedia = allMusic
+                    shownMedia = sortEntries(allMusic)
                     playFrom(0, restoreSaved = true)
                 } else if (c.isPlaying) {
                     c.pause()
@@ -222,54 +216,17 @@ class MusicPlayerActivity : AppCompatActivity() {
         btnSeekForward.setOnClickListener {
             controller?.let { c ->
                 val maxDur = if (c.duration > 0) c.duration else Long.MAX_VALUE
-                c.seekTo((c.currentPosition + seekStepSec * 1000L).coerceAtMost(maxDur))
+                c.seekTo((c.currentPosition + 10_000L).coerceAtMost(maxDur))
             }
         }
         findViewById<Button>(R.id.btnNext).setOnClickListener {
             controller?.seekToNextMediaItem()
         }
-        findViewById<Button>(R.id.btnStop).setOnClickListener {
-            controller?.let { c ->
-                c.pause()
-                c.seekTo(0L)
-                loopAMs = null
-                loopBMs = null
-                updateBadges()
-            }
-        }
 
-        btnShuffle.setOnClickListener {
-            controller?.let { c ->
-                c.shuffleModeEnabled = !c.shuffleModeEnabled
-                updateUi()
-            }
-        }
-        btnRepeat.setOnClickListener {
-            controller?.let { c ->
-                c.repeatMode = when (c.repeatMode) {
-                    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                    else -> Player.REPEAT_MODE_OFF
-                }
-                updateUi()
-            }
-        }
+        btnPlayMode.setOnClickListener { showPlayModeDialog() }
         btnSpeed.setOnClickListener { showSpeedPitchDialog() }
         btnBoost.setOnClickListener { showBoostDialog() }
-        btnAbLoop.setOnClickListener { handleAbLoopClick() }
         btnSleepTimer.setOnClickListener { showSleepTimerDialog() }
-        btnStepSize.setOnClickListener {
-            val steps = arrayOf(5, 10, 15, 30)
-            val labels = steps.map { "$it ثوانٍ" }.toTypedArray()
-            AlertDialog.Builder(this)
-                .setTitle("خطوة التقديم والتأخير")
-                .setItems(labels) { _, i ->
-                    seekStepSec = steps[i]
-                    prefs.edit().putInt("seek_step", seekStepSec).apply()
-                    updateStepLabels()
-                }
-                .show()
-        }
 
         seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
@@ -330,6 +287,7 @@ class MusicPlayerActivity : AppCompatActivity() {
         } catch (_: Exception) {
         }
         io.shutdown()
+        thumbExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -496,11 +454,37 @@ class MusicPlayerActivity : AppCompatActivity() {
             4 -> {
                 val uris = playlistMap[curPlaylist] ?: mutableListOf()
                 val raw = uris.mapNotNull { u -> allMusic.find { it.uri.toString() == u } }
-                shownMedia = raw.filter {
-                    q.isEmpty() || displayName(it).lowercase().contains(q)
-                }
+                shownMedia = sortEntries(
+                    raw.filter { q.isEmpty() || displayName(it).lowercase().contains(q) }
+                )
                 txtHeader.text = "📋 $curPlaylist (${shownMedia.size})"
                 listView.adapter = MediaAdapter(shownMedia)
+            }
+        }
+    }
+
+    private fun loadVideoThumbAsync(uri: Uri, target: ImageView) {
+        val key = uri.toString()
+        target.tag = key
+        val cached = thumbCache.get(key)
+        if (cached != null) {
+            target.setImageBitmap(cached)
+            return
+        }
+        target.setImageResource(android.R.drawable.ic_media_play)
+        thumbExecutor.execute {
+            val bmp = try {
+                contentResolver.loadThumbnail(uri, Size(160, 160), null)
+            } catch (_: Exception) {
+                null
+            }
+            if (bmp != null) {
+                thumbCache.put(key, bmp)
+                runOnUiThread {
+                    if (target.tag == key) {
+                        target.setImageBitmap(bmp)
+                    }
+                }
             }
         }
     }
@@ -536,10 +520,12 @@ class MusicPlayerActivity : AppCompatActivity() {
             if (entry.sizeBytes > 0) parts.add(formatSize(entry.sizeBytes))
             sub.text = parts.joinToString(" • ").ifEmpty { if (entry.isAudio) "صوت" else "فيديو" }
 
-            icon.setImageResource(
-                if (entry.isAudio) android.R.drawable.ic_lock_silent_mode_off
-                else android.R.drawable.ic_media_play
-            )
+            if (entry.isAudio) {
+                icon.tag = null
+                icon.setImageResource(android.R.drawable.ic_lock_silent_mode_off)
+            } else {
+                loadVideoThumbAsync(entry.uri, icon)
+            }
             menu.setOnClickListener { onItemOptions(position) }
             return view
         }
@@ -558,6 +544,7 @@ class MusicPlayerActivity : AppCompatActivity() {
             val title = view.findViewById<TextView>(R.id.rowTitle)
             val sub = view.findViewById<TextView>(R.id.rowSubtitle)
             val menu = view.findViewById<TextView>(R.id.rowMenu)
+            icon.tag = null
             if (position == names.size) {
                 icon.setImageResource(android.R.drawable.ic_input_add)
                 title.text = "إنشاء قائمة تشغيل جديدة"
@@ -700,8 +687,6 @@ class MusicPlayerActivity : AppCompatActivity() {
                 startPos = sp.getLong("last_pos", 0L)
             }
         }
-        loopAMs = null
-        loopBMs = null
         c.setMediaItems(items, targetIdx, startPos)
         c.playbackParameters = PlaybackParameters(speedVal, pitchVal)
         c.prepare()
@@ -730,6 +715,57 @@ class MusicPlayerActivity : AppCompatActivity() {
             c.play()
         }
         toast("انضاف إلى طابور التشغيل")
+    }
+
+    private fun currentPlayModeIndex(c: Player?): Int {
+        if (c == null) return 0
+        return when {
+            c.shuffleModeEnabled && c.repeatMode == Player.REPEAT_MODE_ALL -> 4
+            c.shuffleModeEnabled -> 3
+            c.repeatMode == Player.REPEAT_MODE_ONE -> 2
+            c.repeatMode == Player.REPEAT_MODE_ALL -> 1
+            else -> 0
+        }
+    }
+
+    private fun showPlayModeDialog() {
+        val c = controller ?: return
+        val options = arrayOf(
+            "▶ تشغيل متسلسل (بدون تكرار)",
+            "🔁 تكرار الكل",
+            "🔂 تكرار المقطع الحالي",
+            "🔀 تشغيل عشوائي",
+            "🔀 عشوائي مع تكرار الكل"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("نوع التشغيل")
+            .setSingleChoiceItems(options, currentPlayModeIndex(c)) { dlg, which ->
+                when (which) {
+                    0 -> {
+                        c.shuffleModeEnabled = false
+                        c.repeatMode = Player.REPEAT_MODE_OFF
+                    }
+                    1 -> {
+                        c.shuffleModeEnabled = false
+                        c.repeatMode = Player.REPEAT_MODE_ALL
+                    }
+                    2 -> {
+                        c.shuffleModeEnabled = false
+                        c.repeatMode = Player.REPEAT_MODE_ONE
+                    }
+                    3 -> {
+                        c.shuffleModeEnabled = true
+                        c.repeatMode = Player.REPEAT_MODE_OFF
+                    }
+                    4 -> {
+                        c.shuffleModeEnabled = true
+                        c.repeatMode = Player.REPEAT_MODE_ALL
+                    }
+                }
+                dlg.dismiss()
+                updateUi()
+            }
+            .show()
     }
 
     private fun showSpeedPitchDialog() {
@@ -778,33 +814,6 @@ class MusicPlayerActivity : AppCompatActivity() {
                 }
             }
             .show()
-    }
-
-    private fun handleAbLoopClick() {
-        val c = controller ?: return
-        if (c.mediaItemCount == 0) return
-        val cur = c.currentPosition.coerceAtLeast(0L)
-        when {
-            loopAMs == null -> {
-                loopAMs = cur
-                toast("تم تحديد البداية A عند ${fmt(cur)} — اضغط مجدداً لتحديد B")
-            }
-            loopBMs == null -> {
-                val a = loopAMs ?: 0L
-                if (cur <= a + 1000L) {
-                    toast("اجعل نقطة B بعد نقطة A بثانية على الأقل")
-                } else {
-                    loopBMs = cur
-                    toast("تكرار A-B مفعّل (${fmt(a)} ← ${fmt(cur)})")
-                }
-            }
-            else -> {
-                loopAMs = null
-                loopBMs = null
-                toast("تم إلغاء تكرار A-B")
-            }
-        }
-        updateBadges()
     }
 
     private fun showSleepTimerDialog() {
@@ -1118,6 +1127,7 @@ class MusicPlayerActivity : AppCompatActivity() {
             .setTitle("ترتيب القائمة")
             .setSingleChoiceItems(options, sortMode) { dlg, which ->
                 sortMode = which
+                prefs.edit().putInt("sort_mode", sortMode).apply()
                 dlg.dismiss()
                 applyFilterAndRender()
             }
@@ -1329,30 +1339,13 @@ class MusicPlayerActivity : AppCompatActivity() {
 
     // ---------------- تحديث الواجهة والمؤقتات ----------------
 
-    private fun updateStepLabels() {
-        btnSeekBack.text = "-${seekStepSec}ث"
-        btnSeekForward.text = "+${seekStepSec}ث"
-        btnStepSize.text = "خطوة القفز: ${seekStepSec}ث"
-    }
-
     private fun updateBadges() {
-        val badges = mutableListOf<String>()
-        val a = loopAMs
-        val b = loopBMs
-        if (a != null && b != null) {
-            badges.add("🔁 A-B: ${fmt(a)} - ${fmt(b)}")
-        } else if (a != null) {
-            badges.add("📍 A: ${fmt(a)}")
-        }
         if (sleepDeadlineMs > System.currentTimeMillis()) {
             val remSec = (sleepDeadlineMs - System.currentTimeMillis()) / 1000L
-            badges.add("⏱ النوم خلال ${remSec / 60}:${"%02d".format(remSec % 60)}")
-        }
-        if (badges.isEmpty()) {
-            txtStatusBadges.visibility = View.GONE
-        } else {
-            txtStatusBadges.text = badges.joinToString("  •  ")
+            txtStatusBadges.text = "⏱ النوم خلال ${remSec / 60}:${"%02d".format(remSec % 60)}"
             txtStatusBadges.visibility = View.VISIBLE
+        } else {
+            txtStatusBadges.visibility = View.GONE
         }
     }
 
@@ -1363,11 +1356,12 @@ class MusicPlayerActivity : AppCompatActivity() {
         txtSongTitle.text = if (has && !t.isNullOrEmpty()) t else "لا يوجد مقطع قيد التشغيل"
         seekBar.isEnabled = has
         btnPlayPause.text = if (c.isPlaying) "⏸" else "▶"
-        btnShuffle.text = if (c.shuffleModeEnabled) "🔀 عشوائي: نعم" else "🔀 عشوائي: لا"
-        btnRepeat.text = when (c.repeatMode) {
-            Player.REPEAT_MODE_ALL -> "🔁 تكرار: الكل"
-            Player.REPEAT_MODE_ONE -> "🔂 تكرار: واحد"
-            else -> "🔁 تكرار: لا"
+        btnPlayMode.text = when (currentPlayModeIndex(c)) {
+            1 -> "🔁 نوع التشغيل: تكرار الكل"
+            2 -> "🔂 نوع التشغيل: تكرار واحد"
+            3 -> "🔀 نوع التشغيل: عشوائي"
+            4 -> "🔀 نوع التشغيل: عشوائي + تكرار"
+            else -> "▶ نوع التشغيل: متسلسل"
         }
         updateBadges()
         tick()
@@ -1392,11 +1386,6 @@ class MusicPlayerActivity : AppCompatActivity() {
             return
         }
         val pos = c.currentPosition
-        val a = loopAMs
-        val b = loopBMs
-        if (a != null && b != null && pos >= b) {
-            c.seekTo(a)
-        }
         val dur = c.duration
         if (dur > 0 && !dragging) {
             seekBar.max = dur.toInt()
