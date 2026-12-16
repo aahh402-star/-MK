@@ -195,7 +195,7 @@
                 android:id="@+id/btnPrev"
                 android:layout_width="0dp"
                 android:layout_height="44dp"
-                android:layout_marginEnd="2dp"
+                android:layout_marginEnd="3dp"
                 android:layout_weight="1"
                 android:backgroundTint="@color/bg_surface_subtle"
                 android:insetTop="0dp"
@@ -210,8 +210,8 @@
                 android:id="@+id/btnSeekBack"
                 android:layout_width="0dp"
                 android:layout_height="44dp"
-                android:layout_marginStart="2dp"
-                android:layout_marginEnd="2dp"
+                android:layout_marginStart="3dp"
+                android:layout_marginEnd="3dp"
                 android:layout_weight="1.15"
                 android:backgroundTint="@color/bg_surface_subtle"
                 android:insetTop="0dp"
@@ -226,8 +226,8 @@
                 android:id="@+id/btnPlayPause"
                 android:layout_width="0dp"
                 android:layout_height="44dp"
-                android:layout_marginStart="2dp"
-                android:layout_marginEnd="2dp"
+                android:layout_marginStart="3dp"
+                android:layout_marginEnd="3dp"
                 android:layout_weight="1.5"
                 android:backgroundTint="@color/accent_primary"
                 android:insetTop="0dp"
@@ -242,8 +242,8 @@
                 android:id="@+id/btnSeekForward"
                 android:layout_width="0dp"
                 android:layout_height="44dp"
-                android:layout_marginStart="2dp"
-                android:layout_marginEnd="2dp"
+                android:layout_marginStart="3dp"
+                android:layout_marginEnd="3dp"
                 android:layout_weight="1.15"
                 android:backgroundTint="@color/bg_surface_subtle"
                 android:insetTop="0dp"
@@ -258,8 +258,7 @@
                 android:id="@+id/btnNext"
                 android:layout_width="0dp"
                 android:layout_height="44dp"
-                android:layout_marginStart="2dp"
-                android:layout_marginEnd="2dp"
+                android:layout_marginStart="3dp"
                 android:layout_weight="1"
                 android:backgroundTint="@color/bg_surface_subtle"
                 android:insetTop="0dp"
@@ -269,21 +268,6 @@
                 android:text="⏭"
                 android:textColor="@color/text_primary"
                 android:textSize="15sp" />
-
-            <Button
-                android:id="@+id/btnStop"
-                android:layout_width="0dp"
-                android:layout_height="44dp"
-                android:layout_marginStart="2dp"
-                android:layout_weight="0.9"
-                android:backgroundTint="@color/accent_danger"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:padding="0dp"
-                android:text="⏹"
-                android:textColor="#FFFFFF"
-                android:textSize="14sp" />
         </LinearLayout>
 
         <HorizontalScrollView
@@ -298,7 +282,7 @@
                 android:orientation="horizontal">
 
                 <Button
-                    android:id="@+id/btnShuffle"
+                    android:id="@+id/btnPlayMode"
                     android:layout_width="wrap_content"
                     android:layout_height="34dp"
                     android:layout_marginEnd="5dp"
@@ -308,23 +292,7 @@
                     android:minWidth="0dp"
                     android:paddingStart="10dp"
                     android:paddingEnd="10dp"
-                    android:text="🔀 عشوائي"
-                    android:textAllCaps="false"
-                    android:textColor="@color/text_primary"
-                    android:textSize="11sp" />
-
-                <Button
-                    android:id="@+id/btnRepeat"
-                    android:layout_width="wrap_content"
-                    android:layout_height="34dp"
-                    android:layout_marginEnd="5dp"
-                    android:backgroundTint="@color/bg_surface_subtle"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:paddingStart="10dp"
-                    android:paddingEnd="10dp"
-                    android:text="🔁 تكرار: لا"
+                    android:text="🔁 نوع التشغيل: متسلسل"
                     android:textAllCaps="false"
                     android:textColor="@color/text_primary"
                     android:textSize="11sp" />
@@ -362,26 +330,9 @@
                     android:textSize="11sp" />
 
                 <Button
-                    android:id="@+id/btnAbLoop"
-                    android:layout_width="wrap_content"
-                    android:layout_height="34dp"
-                    android:layout_marginEnd="5dp"
-                    android:backgroundTint="@color/bg_surface_subtle"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:paddingStart="10dp"
-                    android:paddingEnd="10dp"
-                    android:text="A-B تكرار"
-                    android:textAllCaps="false"
-                    android:textColor="@color/text_primary"
-                    android:textSize="11sp" />
-
-                <Button
                     android:id="@+id/btnSleepTimer"
                     android:layout_width="wrap_content"
                     android:layout_height="34dp"
-                    android:layout_marginEnd="5dp"
                     android:backgroundTint="@color/bg_surface_subtle"
                     android:insetTop="0dp"
                     android:insetBottom="0dp"
@@ -389,21 +340,6 @@
                     android:paddingStart="10dp"
                     android:paddingEnd="10dp"
                     android:text="⏱ مؤقت"
-                    android:textAllCaps="false"
-                    android:textColor="@color/text_primary"
-                    android:textSize="11sp" />
-
-                <Button
-                    android:id="@+id/btnStepSize"
-                    android:layout_width="wrap_content"
-                    android:layout_height="34dp"
-                    android:backgroundTint="@color/bg_surface_subtle"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:paddingStart="10dp"
-                    android:paddingEnd="10dp"
-                    android:text="خطوة القفز: 10ث"
                     android:textAllCaps="false"
                     android:textColor="@color/text_primary"
                     android:textSize="11sp" />
