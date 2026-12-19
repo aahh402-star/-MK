@@ -56,7 +56,11 @@ class VideoPlayerActivity : AppCompatActivity() {
             btnResize.text = if (zoomMode) "ملء" else "ملاءمة"
         }
 
-        resumePosition = savedInstanceState?.getLong("pos", 0L) ?: 0L
+        val uriStr = intent.getStringExtra("uri") ?: ""
+        val savedPos = if (uriStr.isNotEmpty()) {
+            getSharedPreferences("video_pos", MODE_PRIVATE).getLong(uriStr, 0L)
+        } else 0L
+        resumePosition = savedInstanceState?.getLong("pos", savedPos) ?: savedPos
     }
 
     override fun onStart() {
@@ -81,7 +85,15 @@ class VideoPlayerActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
-        resumePosition = player?.currentPosition ?: resumePosition
+        val pos = player?.currentPosition ?: resumePosition
+        val dur = player?.duration ?: 0L
+        resumePosition = pos
+        val uriStr = intent.getStringExtra("uri") ?: ""
+        if (uriStr.isNotEmpty()) {
+            val sp = getSharedPreferences("video_pos", MODE_PRIVATE).edit()
+            if (dur > 0L && pos >= dur - 3000L) sp.remove(uriStr) else sp.putLong(uriStr, pos)
+            sp.apply()
+        }
         playerView.player = null
         player?.release()
         player = null
