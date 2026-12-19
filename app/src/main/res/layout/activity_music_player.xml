@@ -330,6 +330,22 @@
                     android:textSize="11sp" />
 
                 <Button
+                    android:id="@+id/btnEq"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginEnd="5dp"
+                    android:backgroundTint="@color/bg_surface_subtle"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:text="🎚 المعادل"
+                    android:textAllCaps="false"
+                    android:textColor="@color/text_primary"
+                    android:textSize="11sp" />
+
+                <Button
                     android:id="@+id/btnSleepTimer"
                     android:layout_width="wrap_content"
                     android:layout_height="34dp"

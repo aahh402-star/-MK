@@ -76,6 +76,20 @@
                 android:orientation="vertical"
                 android:padding="18dp">
 
+                <Button
+                    android:id="@+id/btnClipboardHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginBottom="10dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:stateListAnimator="@null"
+                    android:text="📋 تم اكتشاف رابط في الحافظة — اضغط للصق الفوري"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+
                 <EditText
                     android:id="@+id/urlInput"
                     android:layout_width="match_parent"
@@ -311,6 +325,15 @@
             </LinearLayout>
         </LinearLayout>
     </ScrollView>
+
+    <ProgressBar
+        android:id="@+id/miniProgress"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="3dp"
+        android:max="100"
+        android:progress="0"
+        android:visibility="gone" />
 
     <LinearLayout
         android:id="@+id/miniPlayer"
