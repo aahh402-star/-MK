@@ -356,7 +356,7 @@ class DownloadService : Service() {
                 req.addOption("--audio-quality", "0")
             }
             -2 -> {
-                req.addOption("-f", "ba/b")
+                req.addOption("-f", "ba[ext=m4a]/ba/b")
                 req.addOption("-x")
                 req.addOption("--audio-format", "m4a")
             }
@@ -396,9 +396,13 @@ class DownloadService : Service() {
                     append("المتبقي: $eta")
                 }
             }
+            if (line.contains("[Merger]") || line.contains("[ExtractAudio]") || line.contains("[VideoRemuxer]")) {
+                setState(true, 99, true, "جاري الدمج والتجهيز: $name", "")
+                return@execute
+            }
             val p = progress.toInt().coerceIn(0, 100)
             val now = System.currentTimeMillis()
-            if (p != lastPct || now - lastUpdateMs >= 700L) {
+            if (p != lastPct || now - lastUpdateMs >= 650L) {
                 lastPct = p
                 lastUpdateMs = now
                 setState(true, p, false, "$item$name ($p%)", meta)

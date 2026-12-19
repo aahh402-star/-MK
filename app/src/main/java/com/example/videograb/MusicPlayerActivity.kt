@@ -9,6 +9,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
@@ -80,6 +81,7 @@ class MusicPlayerActivity : AppCompatActivity() {
     private lateinit var btnPlayMode: Button
     private lateinit var btnSpeed: Button
     private lateinit var btnBoost: Button
+    private lateinit var btnEq: Button
     private lateinit var btnSleepTimer: Button
     private lateinit var tabMusic: Button
     private lateinit var tabVideos: Button
@@ -105,6 +107,8 @@ class MusicPlayerActivity : AppCompatActivity() {
     private var pitchVal = 1.0f
     private var boostMb = 0
     private var enhancer: LoudnessEnhancer? = null
+    private var eqPreset = 0
+    private var equalizer: Equalizer? = null
 
     private var sleepDeadlineMs = 0L
     private var pendingAction: (() -> Unit)? = null
@@ -157,6 +161,7 @@ class MusicPlayerActivity : AppCompatActivity() {
         btnPlayMode = findViewById(R.id.btnPlayMode)
         btnSpeed = findViewById(R.id.btnSpeed)
         btnBoost = findViewById(R.id.btnBoost)
+        btnEq = findViewById(R.id.btnEq)
         btnSleepTimer = findViewById(R.id.btnSleepTimer)
         tabMusic = findViewById(R.id.tabMusic)
         tabVideos = findViewById(R.id.tabVideos)
@@ -226,6 +231,7 @@ class MusicPlayerActivity : AppCompatActivity() {
         btnPlayMode.setOnClickListener { showPlayModeDialog() }
         btnSpeed.setOnClickListener { showSpeedPitchDialog() }
         btnBoost.setOnClickListener { showBoostDialog() }
+        btnEq.setOnClickListener { showEqualizerDialog() }
         btnSleepTimer.setOnClickListener { showSleepTimerDialog() }
 
         seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -284,6 +290,10 @@ class MusicPlayerActivity : AppCompatActivity() {
     override fun onDestroy() {
         try {
             enhancer?.release()
+        } catch (_: Exception) {
+        }
+        try {
+            equalizer?.release()
         } catch (_: Exception) {
         }
         io.shutdown()
@@ -812,6 +822,42 @@ class MusicPlayerActivity : AppCompatActivity() {
                 } catch (_: Exception) {
                     toast("الجهاز لا يدعم تضخيم الجلسة العامة")
                 }
+            }
+            .show()
+    }
+
+    private fun showEqualizerDialog() {
+        val labels = arrayOf("عادي", "بيس قوي", "صوت واضح", "روك", "بودكاست")
+        AlertDialog.Builder(this)
+            .setTitle("معادل الصوت (Equalizer)")
+            .setSingleChoiceItems(labels, eqPreset) { dlg, which ->
+                eqPreset = which
+                try {
+                    if (equalizer == null) {
+                        equalizer = Equalizer(0, 0)
+                    }
+                    val eq = equalizer ?: return@setSingleChoiceItems
+                    val range = eq.bandLevelRange
+                    val minL = range[0].toInt()
+                    val maxL = range[1].toInt()
+                    val bands = eq.numberOfBands.toInt()
+                    for (b in 0 until bands) {
+                        val ratio = b.toFloat() / (bands - 1).coerceAtLeast(1)
+                        val level = when (which) {
+                            1 -> if (ratio < 0.35f) (maxL * 0.7f).toInt() else 0 // بيس قوي
+                            2 -> if (ratio > 0.45f) (maxL * 0.6f).toInt() else (minL * 0.1f).toInt() // صوت واضح
+                            3 -> if (ratio < 0.25f || ratio > 0.75f) (maxL * 0.55f).toInt() else (minL * 0.15f).toInt() // روك
+                            4 -> if (ratio in 0.25f..0.75f) (maxL * 0.55f).toInt() else (minL * 0.25f).toInt() // بودكاست
+                            else -> 0
+                        }
+                        eq.setBandLevel(b.toShort(), level.coerceIn(minL, maxL).toShort())
+                    }
+                    eq.enabled = which != 0
+                    btnEq.text = if (which == 0) "🎚 المعادل" else "🎚 ${labels[which]}"
+                } catch (_: Exception) {
+                    toast("الجهاز لا يدعم المعادل العام")
+                }
+                dlg.dismiss()
             }
             .show()
     }

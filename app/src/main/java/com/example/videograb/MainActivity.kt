@@ -58,8 +58,10 @@ class MainActivity : AppCompatActivity() {
         val heights: List<Int>
     )
 
+    private lateinit var btnClipboardHint: Button
     private lateinit var urlInput: EditText
     private lateinit var switchPlaylist: MaterialSwitch
+    private var detectedClipUrl = ""
     private lateinit var previewRow: LinearLayout
     private lateinit var imgThumb: ImageView
     private lateinit var txtInfo: TextView
@@ -73,9 +75,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnClearQueue: Button
     private lateinit var queueBox: LinearLayout
 
+    private lateinit var miniProgress: ProgressBar
     private lateinit var miniPlayer: LinearLayout
     private lateinit var miniTitle: TextView
     private lateinit var miniPlayPause: Button
+    private val miniTicker = object : Runnable {
+        override fun run() {
+            updateMiniProgress()
+            ui.postDelayed(this, 800)
+        }
+    }
 
     private var controller: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -106,6 +115,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        btnClipboardHint = findViewById(R.id.btnClipboardHint)
         urlInput = findViewById(R.id.urlInput)
         switchPlaylist = findViewById(R.id.switchPlaylist)
         previewRow = findViewById(R.id.previewRow)
@@ -121,9 +131,16 @@ class MainActivity : AppCompatActivity() {
         btnClearQueue = findViewById(R.id.btnClearQueue)
         queueBox = findViewById(R.id.queueBox)
 
+        miniProgress = findViewById(R.id.miniProgress)
         miniPlayer = findViewById(R.id.miniPlayer)
         miniTitle = findViewById(R.id.miniTitle)
         miniPlayPause = findViewById(R.id.miniPlayPause)
+        imgThumb.outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: android.graphics.Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, dp(10).toFloat())
+            }
+        }
+        imgThumb.clipToOutline = true
 
         styleUi()
 
@@ -169,6 +186,12 @@ class MainActivity : AppCompatActivity() {
             AppCompatDelegate.setDefaultNightMode(next)
         }
 
+        btnClipboardHint.setOnClickListener {
+            if (detectedClipUrl.isNotEmpty()) {
+                urlInput.setText(detectedClipUrl)
+                btnClipboardHint.visibility = View.GONE
+            }
+        }
         findViewById<Button>(R.id.btnPaste).setOnClickListener {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val text = cm.primaryClip?.getItemAt(0)?.text?.toString()
@@ -248,11 +271,30 @@ class MainActivity : AppCompatActivity() {
         }
         refreshBar()
         updateMiniPlayer()
+        checkClipboardHint()
+        ui.post(miniTicker)
     }
 
     override fun onPause() {
         super.onPause()
+        ui.removeCallbacks(miniTicker)
         Hub.listener = null
+    }
+
+    private fun checkClipboardHint() {
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clipText = cm.primaryClip?.getItemAt(0)?.text?.toString() ?: ""
+            val found = Regex("https?://\\S+").find(clipText)?.value ?: ""
+            if (found.isNotEmpty() && found != currentUrl()) {
+                detectedClipUrl = found
+                btnClipboardHint.visibility = View.VISIBLE
+            } else {
+                btnClipboardHint.visibility = View.GONE
+            }
+        } catch (_: Exception) {
+            btnClipboardHint.visibility = View.GONE
+        }
     }
 
     // ---------------- التصميم ----------------
@@ -285,6 +327,7 @@ class MainActivity : AppCompatActivity() {
         progressCard.background = box(cardColor, 24)
         urlInput.background = box(ContextCompat.getColor(this, R.color.bg_chip), 14)
 
+        styleButton(R.id.btnClipboardHint, R.color.accent_teal)
         styleButton(R.id.btnPaste, R.color.accent_primary)
         styleButton(R.id.btnHistory, R.color.accent_slate)
         styleButton(R.id.btnOpenMusicPlayer, R.color.accent_amber)
@@ -304,11 +347,23 @@ class MainActivity : AppCompatActivity() {
         val has = c != null && c.mediaItemCount > 0 && c.currentMediaItem != null
         if (!has || c == null) {
             miniPlayer.visibility = View.GONE
+            miniProgress.visibility = View.GONE
             return
         }
         miniPlayer.visibility = View.VISIBLE
+        miniProgress.visibility = View.VISIBLE
         miniTitle.text = c.mediaMetadata.title?.toString()?.ifBlank { "مقطع صوتي" } ?: "مقطع صوتي"
         miniPlayPause.text = if (c.isPlaying) "⏸" else "▶"
+        updateMiniProgress()
+    }
+
+    private fun updateMiniProgress() {
+        val c = controller ?: return
+        val dur = c.duration
+        if (dur > 0 && c.mediaItemCount > 0) {
+            val pct = ((c.currentPosition * 100L) / dur).toInt().coerceIn(0, 100)
+            miniProgress.progress = pct
+        }
     }
 
     // ---------------- الرابط والجودات ----------------
