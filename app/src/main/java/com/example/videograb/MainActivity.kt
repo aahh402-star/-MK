@@ -359,7 +359,7 @@ class MainActivity : AppCompatActivity() {
         setOptions(defaultHeights, false)
         val r = Runnable { fetchFormats(url, switchPlaylist.isChecked, key) }
         searchRunnable = r
-        ui.postDelayed(r, 300)
+        ui.postDelayed(r, 150)
     }
 
     private fun applyMeta(m: Meta) {
@@ -409,12 +409,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun cancelInfoFetch() {
+        fetchGen++
+        searchRunnable?.let { ui.removeCallbacks(it) }
+        thread {
+            try {
+                YoutubeDL.getInstance().destroyProcessById("info")
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun fetchFormats(url: String, isPlaylist: Boolean, cacheKey: String) {
-        val gen = ++fetchGen
+        cancelInfoFetch()
+        val gen = fetchGen
         thread {
             var res: Meta? = null
             try {
-                Engine.ensureUpdated(application)
+                Engine.ensure(application)
                 val req = YoutubeDLRequest(url)
                 if (isPlaylist) {
                     req.addOption("--flat-playlist")
@@ -422,21 +434,27 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     req.addOption("--no-playlist")
                 }
+                req.addOption("--dump-single-json")
+                req.addOption("--no-download")
                 req.addOption("--no-warnings")
-                req.addOption("--socket-timeout", "15")
-                val info = YoutubeDL.getInstance().getInfo(req)
-                val heights = (info.formats ?: emptyList())
-                    .mapNotNull { f -> f?.height }
-                    .filter { it > 0 }
-                    .distinct()
-                    .sortedDescending()
-                val dur = (info.duration as? Number)?.toLong() ?: 0L
+                req.addOption("--socket-timeout", "10")
+                req.addOption("--extractor-retries", "1")
+                val resp = YoutubeDL.getInstance().execute(req, "info")
+                val json = JSONObject(resp.out)
+                val fmtArr = json.optJSONArray("formats")
+                val hSet = HashSet<Int>()
+                if (fmtArr != null) {
+                    for (i in 0 until fmtArr.length()) {
+                        val h = fmtArr.optJSONObject(i)?.optInt("height", 0) ?: 0
+                        if (h > 0) hSet.add(h)
+                    }
+                }
                 res = Meta(
-                    title = info.title ?: "",
-                    uploader = info.uploader ?: "",
-                    durationSec = dur,
-                    thumbnail = info.thumbnail ?: "",
-                    heights = heights
+                    title = json.optString("title", ""),
+                    uploader = json.optString("uploader", ""),
+                    durationSec = json.optLong("duration", 0L),
+                    thumbnail = json.optString("thumbnail", ""),
+                    heights = hSet.toList().sortedDescending()
                 )
             } catch (_: Exception) {
             }
@@ -514,6 +532,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val opt = options.getOrNull(selected) ?: return
+        // Kill preview fetch immediately so DownloadService gets full CPU and network
+        cancelInfoFetch()
         val i = Intent(this, DownloadService::class.java)
             .putExtra("url", url)
             .putExtra("q", opt.value)
