@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.IBinder
+import android.os.PowerManager
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import com.yausername.ffmpeg.FFmpeg
@@ -21,6 +22,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
@@ -43,7 +45,9 @@ object Hub {
 }
 
 object Engine {
-    private var ok = false
+    @Volatile private var ok = false
+    private val updating = AtomicBoolean(false)
+    private var updateCheckedThisSession = false
 
     @Synchronized
     fun ensure(app: Application) {
@@ -53,16 +57,27 @@ object Engine {
         ok = true
     }
 
-    @Synchronized
+    // Never blocks fetch or download; runs update check once in a separate background thread
     fun ensureUpdated(app: Application) {
         ensure(app)
+        if (updateCheckedThisSession || !updating.compareAndSet(false, true)) return
         val sp = app.getSharedPreferences("engine", Context.MODE_PRIVATE)
         val last = sp.getLong("upd", 0L)
-        if (System.currentTimeMillis() - last > 12L * 3600L * 1000L) {
+        if (System.currentTimeMillis() - last <= 24L * 3600L * 1000L) {
+            updateCheckedThisSession = true
+            updating.set(false)
+            return
+        }
+        updateCheckedThisSession = true
+        thread {
             try {
                 YoutubeDL.getInstance().updateYoutubeDL(app)
                 sp.edit().putLong("upd", System.currentTimeMillis()).apply()
             } catch (_: Exception) {
+                // Back off for 6 hours on failure so we don't slow down every launch
+                sp.edit().putLong("upd", System.currentTimeMillis() - 18L * 3600L * 1000L).apply()
+            } finally {
+                updating.set(false)
             }
         }
     }
@@ -268,10 +283,16 @@ class DownloadService : Service() {
         dir.deleteRecursively()
         dir.mkdirs()
 
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VideoGrab:dl").apply {
+            setReferenceCounted(false)
+            acquire(15L * 60L * 1000L)
+        }
+
         try {
-            Engine.ensureUpdated(application)
+            Engine.ensure(application)
             try {
-                doDownload(job, dir, name, embedMetadata = true)
+                doDownload(job, dir, name)
             } catch (e: Exception) {
                 if (cancelledJobId == job.id) throw e
                 if (!(job.playlist && hasFiles(dir))) {
@@ -280,7 +301,7 @@ class DownloadService : Service() {
                     dir.deleteRecursively()
                     dir.mkdirs()
                     try {
-                        doDownload(job, dir, name, embedMetadata = false)
+                        doDownload(job, dir, name)
                     } catch (e2: Exception) {
                         if (cancelledJobId == job.id || !(job.playlist && hasFiles(dir))) throw e2
                     }
@@ -313,11 +334,15 @@ class DownloadService : Service() {
                 finish("فشل التنزيل ❌", "فشل التنزيل ❌\n$msg")
             }
         } finally {
+            try {
+                if (wakeLock.isHeld) wakeLock.release()
+            } catch (_: Exception) {
+            }
             dir.deleteRecursively()
         }
     }
 
-    private fun doDownload(job: Job, dir: File, name: String, embedMetadata: Boolean) {
+    private fun doDownload(job: Job, dir: File, name: String) {
         val req = YoutubeDLRequest(job.url)
         val tpl = if (job.playlist) "%(playlist_index)s - %(title).70s.%(ext)s"
         else "%(title).80s.%(ext)s"
@@ -343,10 +368,10 @@ class DownloadService : Service() {
                 req.addOption("--merge-output-format", "mp4")
             }
         }
-        if (embedMetadata) {
-            req.addOption("--embed-metadata")
-        }
+        req.addOption("--no-warnings")
         req.addOption("--no-mtime")
+        req.addOption("--socket-timeout", "10")
+        req.addOption("--extractor-retries", "1")
         req.addOption("-N", "8")
         req.addOption("--http-chunk-size", "10M")
         req.addOption("--retries", "3")
